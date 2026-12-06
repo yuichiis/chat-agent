@@ -15,7 +15,7 @@ import { RelationType } from "../node_modules/matrix-js-sdk/lib/@types/event.js"
 import type { ChatMessage, ChatUsage } from "./openai.js";
 import { listOpenAIModels, loadSystemPrompt, openAISettings, setOpenAIModel, streamOpenAI } from "./openai.js";
 import { callMcpTool, startMcpServers, stopMcpServers, type OpenAITool } from "./mcp.js";
-import { mediaDirectory, parseMediaDirectives, sendMatrixImage } from "./media.js";
+import { mediaDirectory, virtualMediaDirectory, parseMediaReferences, sendMatrixImage } from "./media.js";
 
 const homeserver = (process.env.MATRIX_HOMESERVER_URL ?? "https://matrix.org").replace(/\/+$/, "");
 const switchDefinitions: Record<string, { defaultValue: boolean; description: string }> = {
@@ -322,8 +322,8 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
   const debug = options.debug ?? false;
   const serviceStartedAt = Date.now();
   const configuredSystemPrompt = await loadSystemPrompt();
-  const systemPrompt = mediaDirectory
-    ? `${configuredSystemPrompt}\n\nWhen you want to post an image in this Matrix room, end your response with a separate line in this exact format: MEDIA: filename.png. Use only the image filename, never a path. The Matrix service removes MEDIA lines from the visible reply and attaches images found in MEDIA_DIR.`
+  const systemPrompt = mediaDirectory && virtualMediaDirectory
+    ? `${configuredSystemPrompt}\n\nTo attach an image in this Matrix room, include the exact path ${virtualMediaDirectory}/filename.png anywhere in your response, replacing filename.png with the image filename. Supported extensions: png, jpg, jpeg, gif, webp, bmp, tif, tiff. Do not use a MEDIA: tag. The service removes the virtual path from the visible reply and attaches the matching image from MEDIA_DIR.`
     : configuredSystemPrompt;
   let mcpTools: OpenAITool[] = [];
   try { mcpTools = await startMcpServers(); }
@@ -334,6 +334,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
   console.log(`Matrix サービスを開始します (${homeserver})`);
   console.log(`LLM: ${openAISettings.baseUrl} · ${openAISettings.model}`);
   console.log(mediaDirectory ? `画像投稿ディレクトリ: ${mediaDirectory}` : "画像投稿: 無効 (MEDIA_DIR未設定)");
+  console.log(virtualMediaDirectory ? `仮想画像ディレクトリ: ${virtualMediaDirectory}` : "仮想画像パス認識: 無効 (VIRTUAL_MEDIA_DIR未設定)");
   console.log(`オンデマンド起動待ち: ${openAISettings.startupWaitSeconds}秒`);
   console.log("応答条件: 参加中メンバー2人以下は他の人の投稿、3人以上はエージェントへのメンション");
   console.log("Matrixコマンド: /new, /status, /model [model-id], /switch [name on|off], /stop");
@@ -733,7 +734,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
         const answer = await streamOpenAI(history, async (text) => {
           streamedAnswer += text;
           if (progressEventId) {
-            const visible = parseMediaDirectives(streamedAnswer, true).text;
+            const visible = parseMediaReferences(streamedAnswer).text;
             if (visible && (!getSwitch(room.roomId, "show_reasoning") || !reasoningText)) {
               void updateProgress(visible.slice(-4_000), false, false);
             }
@@ -788,7 +789,8 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
           }
         }, abortController.signal, debug ? (message) => console.log(`[${room.name || room.roomId}] ${message}`) : undefined);
         await flushReasoning();
-        const deliverable = parseMediaDirectives(answer);
+        console.log(`[${room.name || room.roomId}] LLM raw response: ${JSON.stringify(answer)}`);
+        const deliverable = parseMediaReferences(answer);
         if (!deliverable.text && !deliverable.filenames.length) throw new Error("LLMの応答に本文もMEDIA指示もありません。");
         if (deliverable.text) {
           if (progressEventId) {

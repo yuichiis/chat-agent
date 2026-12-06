@@ -25,6 +25,7 @@ $env:OPENAI_MODEL = "local-model"
 $env:OPENAI_STARTUP_WAIT_SECONDS = "120"
 $env:MCP_MAX_TOOL_ROUNDS = "8"
 $env:MEDIA_DIR = "C:\\chat-agent-media"
+$env:VIRTUAL_MEDIA_DIR = "/media"
 ```
 
 認証が必要な OpenAI 互換サーバーでは、API キーを設定します。
@@ -47,7 +48,7 @@ $env:SYSTEM_PROMPT_FILE = ".\system-prompt.txt"
 
 1回のユーザーメッセージに対してLLMが連続してMCPツールを呼び出せる上限は、`MCP_MAX_TOOL_ROUNDS`で設定します。既定値は8回で、1以上の整数を指定します。反復中に無限ループが起きた場合は、Matrixルームへ`/stop`を送ると生成を中止できます。
 
-Matrixへ投稿できる画像の置き場所は`MEDIA_DIR`で指定します。LLMが応答に単独行で`MEDIA: chart.png`のように出力すると、サービスはファイル名からディレクトリ部分を取り除き、`MEDIA_DIR`内の画像だけを読み込みます。対応形式はPNG、JPEG、GIF、WebP、BMP、TIFFです。暗号化ルームでは画像ファイルも暗号化してアップロードします。`MEDIA_DIR`が未設定なら画像投稿は無効です。
+Matrixへ投稿する画像の実ファイル置き場は`MEDIA_DIR`、LLMに示す仮想パスは`VIRTUAL_MEDIA_DIR`で指定します。たとえば`VIRTUAL_MEDIA_DIR`を`/media`に設定すると、LLMの応答のどこにあっても`/media/chart.png`を画像参照として認識し、投稿本文から仮想パスを除去して`MEDIA_DIR/chart.png`をアップロードします。`VIRTUAL_MEDIA_DIR`を省略した場合は`MEDIA_DIR`のパスを仮想パスとして使います。ファイル名だけを含むパスを使い、実ファイル名は`MEDIA_DIR`直下に置いてください。対応形式はPNG、JPEG、GIF、WebP、BMP、TIFFです。暗号化ルームでは画像ファイルも暗号化してアップロードします。画像投稿には`MEDIA_DIR`が必要です。
 
 ## 3. エージェント用アカウントを用意する
 

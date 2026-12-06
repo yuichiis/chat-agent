@@ -49,7 +49,8 @@ The OAuth client registration ID is cached under `data/matrix-client.json`. Acce
 | `OPENAI_API_KEY` | unset | Optional Bearer token for the LLM server |
 | `OPENAI_STARTUP_WAIT_SECONDS` | `120` | Seconds to wait before retrying after `503 no upstreams available` |
 | `MCP_MAX_TOOL_ROUNDS` | `8` | Maximum number of consecutive LLM tool-call rounds per user message |
-| `MEDIA_DIR` | unset | Directory containing images the Matrix service may attach when the LLM emits a `MEDIA: filename` line |
+| `MEDIA_DIR` | unset | Physical directory containing images the Matrix service may attach |
+| `VIRTUAL_MEDIA_DIR` | `MEDIA_DIR` | Virtual path prefix; references like `<VIRTUAL_MEDIA_DIR>/chart.png` anywhere in an LLM response attach `MEDIA_DIR/chart.png` |
 | `SYSTEM_PROMPT` | `You are a helpful assistant.` | LLM system message |
 | `SYSTEM_PROMPT_FILE` | unset | UTF-8 file containing the system prompt; used when `SYSTEM_PROMPT` is unset |
 | `MATRIX_HOMESERVER_URL` | `https://matrix.org` | Matrix homeserver URL |

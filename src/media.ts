@@ -7,6 +7,7 @@ import { encryptAttachment } from "matrix-encrypt-attachment";
 export const mediaDirectory = process.env.MEDIA_DIR?.trim()
   ? resolve(process.cwd(), process.env.MEDIA_DIR.trim())
   : undefined;
+export const virtualMediaDirectory = process.env.VIRTUAL_MEDIA_DIR?.trim().replace(/[\\/]+$/u, "") || mediaDirectory;
 
 const imageTypes: Record<string, string> = {
   ".png": "image/png",
@@ -19,35 +20,24 @@ const imageTypes: Record<string, string> = {
   ".tiff": "image/tiff",
 };
 
-export function parseMediaDirectives(text: string, hidePartial = false): { text: string; filenames: string[] } {
-  const lines = text.split(/\r?\n/u);
-  const endsWithNewline = /\r?\n$/u.test(text);
-  const visible: string[] = [];
+export function parseMediaReferences(text: string): { text: string; filenames: string[] } {
+  if (!virtualMediaDirectory) return { text, filenames: [] };
+  const escapedPrefix = virtualMediaDirectory
+    .replace(/\\/gu, "/")
+    .split("/")
+    .map((part) => part.replace(/[.*+?^$()|[\]\\]/gu, "\\$&"))
+    .join("[/\\\\]");
+  const expression = new RegExp(
+    "(?<![\\p{L}\\p{N}_])" + escapedPrefix + "[/\\\\]([^/\\\\\\s\"'<>|:*?]+?\\.(?:png|jpe?g|gif|webp|bmp|tiff?))(?=$|[\\s),\\]}>'\".,!?;:])",
+    "giu",
+  );
   const filenames: string[] = [];
-  let inCodeBlock = false;
-
-  lines.forEach((line, index) => {
-    if (/^[ \t]*(```|~~~)/u.test(line)) {
-      inCodeBlock = !inCodeBlock;
-      visible.push(line);
-      return;
-    }
-    if (!inCodeBlock) {
-      const directive = line.match(/^[ \t]*MEDIA:[ \t]*(.*?)\s*$/iu);
-      if (directive) {
-        if (directive[1]) filenames.push(directive[1]);
-        return;
-      }
-      if (hidePartial && index === lines.length - 1 && !endsWithNewline) {
-        const partial = line.trimStart().toUpperCase();
-        if (partial && "MEDIA:".startsWith(partial)) return;
-      }
-    }
-    visible.push(line);
+  const visible = text.replace(expression, (_match, filename: string) => {
+    filenames.push(filename);
+    return "";
   });
-
   return {
-    text: visible.join("\n").replace(/\n[ \t]*\n(?:[ \t]*\n)+/gu, "\n\n").trim(),
+    text: visible.replace(/[ \t]{2,}/gu, " ").replace(/\n[ \t]*\n(?:[ \t]*\n)+/gu, "\n\n").trim(),
     filenames,
   };
 }

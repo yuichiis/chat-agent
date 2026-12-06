@@ -193,6 +193,7 @@ export async function streamOpenAI(
         choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }> } }>;
         usage?: ChatUsage | null;
       };
+      console.log(data);
       if (chunk.usage) onUsage(chunk.usage);
       const delta = chunk.choices?.[0]?.delta;
       for (const call of delta?.tool_calls ?? []) {
