@@ -28,7 +28,7 @@ export function parseMediaReferences(text: string): { text: string; filenames: s
     .map((part) => part.replace(/[.*+?^$()|[\]\\]/gu, "\\$&"))
     .join("[/\\\\]");
   const expression = new RegExp(
-    "(?<![\\p{L}\\p{N}_])" + escapedPrefix + "[/\\\\]([^/\\\\\\s\"'<>|:*?]+?\\.(?:png|jpe?g|gif|webp|bmp|tiff?))(?=$|[\\s),\\]}>'\".,!?;:])",
+    "(?<![\\p{L}\\p{N}_])[*_~`\"'(\\[<{]*" + escapedPrefix + "[/\\\\]([^/\\\\\\s\"'<>|:*?]+?\\.(?:png|jpe?g|gif|webp|bmp|tiff?))[*_~`\"')\\]}>]*(?=$|[^\\p{L}\\p{N}_])",
     "giu",
   );
   const filenames: string[] = [];

@@ -7,6 +7,14 @@ type ServerConfig = { command: string; args?: string[]; env?: Record<string, str
 type ToolEntry = { name: string; description?: string; inputSchema: Record<string, unknown> };
 const clients = new Map<string, { client: Client; tools: ToolEntry[] }>();
 const toolRoutes = new Map<string, { server: string; name: string }>();
+const configuredRequestTimeoutSeconds = Number(process.env.MCP_REQUEST_TIMEOUT_SECONDS ?? 60);
+const requestTimeoutSeconds = Number.isFinite(configuredRequestTimeoutSeconds) && configuredRequestTimeoutSeconds >= 1
+  ? configuredRequestTimeoutSeconds
+  : 60;
+const requestTimeoutMs = requestTimeoutSeconds * 1_000;
+if (requestTimeoutSeconds !== configuredRequestTimeoutSeconds) {
+  console.warn("MCP_REQUEST_TIMEOUT_SECONDSには1以上の数値を指定してください。60秒を使用します。");
+}
 
 export type OpenAITool = { type: "function"; function: { name: string; description?: string; parameters: Record<string, unknown> } };
 
@@ -30,7 +38,7 @@ export async function startMcpServers(configPath = resolve(process.cwd(), "confi
       const { tools } = await client.listTools();
       clients.set(serverName, { client, tools: tools as ToolEntry[] });
       for (const tool of tools) toolRoutes.set(`${serverName}__${tool.name}`, { server: serverName, name: tool.name });
-      console.log(`MCP接続: ${serverName} (${tools.length} tools)`);
+      console.log(`MCP接続: ${serverName} (${tools.length} tools, request timeout ${requestTimeoutSeconds}s)`);
     } catch (error) {
       await client.close().catch(() => undefined);
       throw new Error(`MCPサーバー ${serverName} に接続できません: ${error instanceof Error ? error.message : String(error)}`);
@@ -50,7 +58,7 @@ export async function callMcpTool(name: string, args: unknown, signal?: AbortSig
   return entry.client.callTool(
     { name: route.name, arguments: (args ?? {}) as Record<string, unknown> },
     undefined,
-    signal ? { signal } : undefined,
+    { timeout: requestTimeoutMs, ...(signal ? { signal } : {}) },
   );
 }
 

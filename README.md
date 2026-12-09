@@ -49,6 +49,8 @@ The OAuth client registration ID is cached under `data/matrix-client.json`. Acce
 | `OPENAI_API_KEY` | unset | Optional Bearer token for the LLM server |
 | `OPENAI_STARTUP_WAIT_SECONDS` | `120` | Seconds to wait before retrying after `503 no upstreams available` |
 | `MCP_MAX_TOOL_ROUNDS` | `8` | Maximum number of consecutive LLM tool-call rounds per user message |
+| `MCP_REQUEST_TIMEOUT_SECONDS` | `60` | Timeout for each MCP tool request; this does not change the OpenAI-compatible LLM stream timeout |
+| `MATRIX_MESSAGE_INTERVAL_SECONDS` | `3` | Minimum interval for streaming message updates; updates within the interval are buffered, while stream-kind changes flush immediately |
 | `MEDIA_DIR` | unset | Physical directory containing images the Matrix service may attach |
 | `VIRTUAL_MEDIA_DIR` | `MEDIA_DIR` | Virtual path prefix; references like `<VIRTUAL_MEDIA_DIR>/chart.png` anywhere in an LLM response attach `MEDIA_DIR/chart.png` |
 | `SYSTEM_PROMPT` | `You are a helpful assistant.` | LLM system message |

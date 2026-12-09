@@ -24,6 +24,8 @@ $env:OPENAI_BASE_URL = "http://127.0.0.1:9931"
 $env:OPENAI_MODEL = "local-model"
 $env:OPENAI_STARTUP_WAIT_SECONDS = "120"
 $env:MCP_MAX_TOOL_ROUNDS = "8"
+$env:MCP_REQUEST_TIMEOUT_SECONDS = "1830"
+$env:MATRIX_MESSAGE_INTERVAL_SECONDS = "3"
 $env:MEDIA_DIR = "C:\\chat-agent-media"
 $env:VIRTUAL_MEDIA_DIR = "/media"
 ```
@@ -47,6 +49,8 @@ $env:SYSTEM_PROMPT_FILE = ".\system-prompt.txt"
 オンデマンド起動のLLMサーバーがHTTP 503と `no upstreams available` を返したときの再試行待ち時間は、`OPENAI_STARTUP_WAIT_SECONDS` で秒単位に設定できます。既定値は120秒です。0以上の整数を指定します。
 
 1回のユーザーメッセージに対してLLMが連続してMCPツールを呼び出せる上限は、`MCP_MAX_TOOL_ROUNDS`で設定します。既定値は8回で、1以上の整数を指定します。反復中に無限ループが起きた場合は、Matrixルームへ`/stop`を送ると生成を中止できます。
+
+MCPツール1回のリクエストタイムアウトは`MCP_REQUEST_TIMEOUT_SECONDS`で設定します。既定値は60秒です。たとえばMCPサーバー側の処理上限が1800秒なら、応答を返す時間も含めて`1830`秒など、サーバー側より長い値を設定してください。この設定はMCPのツール呼び出しだけに適用され、OpenAI互換LLMの受信タイムアウトは変更しません。
 
 Matrixへ投稿する画像の実ファイル置き場は`MEDIA_DIR`、LLMに示す仮想パスは`VIRTUAL_MEDIA_DIR`で指定します。たとえば`VIRTUAL_MEDIA_DIR`を`/media`に設定すると、LLMの応答のどこにあっても`/media/chart.png`を画像参照として認識し、投稿本文から仮想パスを除去して`MEDIA_DIR/chart.png`をアップロードします。`VIRTUAL_MEDIA_DIR`を省略した場合は`MEDIA_DIR`のパスを仮想パスとして使います。ファイル名だけを含むパスを使い、実ファイル名は`MEDIA_DIR`直下に置いてください。対応形式はPNG、JPEG、GIF、WebP、BMP、TIFFです。暗号化ルームでは画像ファイルも暗号化してアップロードします。画像投稿には`MEDIA_DIR`が必要です。
 
@@ -96,9 +100,9 @@ npm.cmd run service -- --debug
 
 起動前に送られた過去の投稿は読み込まれても処理しません。応答条件に合う新着投稿には、LLM処理の前にエージェントが `👀` リアクションを付けます。対象投稿にエージェント自身の `👀` が既にある場合は、重複処理を避けるため読み飛ばします。
 
-LLMの応答生成中はElementに入力中表示を送り、長時間の生成では通知を定期更新します。返信またはエラーを送った後に入力中表示を解除します。MCPツールの開始・完了・エラーはそれぞれ専用メッセージに表示し、開始メッセージは結果またはエラーで編集します。最終回答は別メッセージで送信します。
+LLMの応答生成中はElementに入力中表示を送り、長時間の生成では通知を定期更新します。返信またはエラーを送った後に入力中表示を解除します。`reasoning_content`、`content`、`tool_call`の同じ種別の更新は`MATRIX_MESSAGE_INTERVAL_SECONDS`の間バッファーにまとめ、間隔経過後にMatrixへ反映します。既定値は3秒です。種別が切り替わる場合と生成が終わる場合は、間隔を待たずに現在の内容を確定して次のメッセージブロックへ進みます。
 
-`show_reasoning`が`on`の場合、`reasoning_content`は専用のMatrixメッセージに表示し、生成中はそのメッセージを編集して更新します。最終回答は別のメッセージで送るため、reasoning表示は回答後も残ります。`show_reasoning`が`off`の場合、reasoning本文は送信せず通常の進捗表示だけを行います。
+`show_reasoning`が`on`の場合、reasoning本文をその種別のメッセージブロックに表示します。`off`の場合は本文を隠し、「考え中...」だけをブロックとして表示します。`show_tool_calls`が`on`の場合、tool callの名前・引数・結果・エラーをtool callブロックに表示します。`off`の場合は詳細を隠し、「MCPツール実行中...」などの短い状態表示にします。各ブロックは同じ種別の受信中だけ編集され、種別が切り替わると確定して残ります。
 
 オンデマンド起動のLLMサーバーがHTTP 503と `no upstreams available` を返した場合、ルームに起動中の案内を送り、`OPENAI_STARTUP_WAIT_SECONDS` の秒数（既定120秒）待って同じリクエストを1回再試行します。再試行も失敗した場合は通常のエラー応答になります。
 
@@ -113,8 +117,8 @@ LLMの応答生成中はElementに入力中表示を送り、長時間の生成�
 - `/model`: OpenAI互換の`/v1/models` APIからモデルID一覧を取得します。選択中のIDには印が付きます。
 - `/model <model-id>`: このサービス実行中に使うモデルを切り替えます。再起動すると`OPENAI_MODEL`の設定に戻ります。
 - `/switch`: ルームごとの表示スイッチと現在値を一覧表示します。
-- `/switch show_reasoning on|off`: reasoning本文を専用のMatrixメッセージに表示するか切り替えます。既定値は`on`です。
-- `/switch show_tool_calls on|off`: MCPツール名・引数・結果・エラーを専用メッセージに表示するか切り替えます。既定値は`on`です。`off`でも「考え中...」の進捗表示は続きます。
+- `/switch show_reasoning on|off`: reasoning本文をreasoningブロックに表示するか切り替えます。`off`では「考え中...」と表示します。既定値は`on`です。
+- `/switch show_tool_calls on|off`: MCPツール名・引数・結果・エラーをtool callブロックに表示するか切り替えます。`off`では短い実行状態だけを表示します。既定値は`on`です。
 - `/stop`: そのルームで実行中のLLM生成またはMCPツール呼び出しを中止します。3人以上のルームでもメンションは不要です。
 - 未知の`/`コマンド: 不明なコマンドであることと、利用可能なコマンドを返信します。
 

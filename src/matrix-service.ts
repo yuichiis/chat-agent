@@ -12,12 +12,20 @@ import type { ShowSasCallbacks } from "../node_modules/matrix-js-sdk/lib/crypto-
 import type { Logger } from "../node_modules/matrix-js-sdk/lib/logger.js";
 import { logger as matrixGlobalLogger } from "../node_modules/matrix-js-sdk/lib/logger.js";
 import { RelationType } from "../node_modules/matrix-js-sdk/lib/@types/event.js";
-import type { ChatMessage, ChatUsage } from "./openai.js";
+import type { ChatMessage, ChatUsage, StreamKind } from "./openai.js";
 import { listOpenAIModels, loadSystemPrompt, openAISettings, setOpenAIModel, streamOpenAI } from "./openai.js";
 import { callMcpTool, startMcpServers, stopMcpServers, type OpenAITool } from "./mcp.js";
 import { mediaDirectory, virtualMediaDirectory, parseMediaReferences, sendMatrixImage } from "./media.js";
 
 const homeserver = (process.env.MATRIX_HOMESERVER_URL ?? "https://matrix.org").replace(/\/+$/, "");
+const configuredMessageIntervalSeconds = Number(process.env.MATRIX_MESSAGE_INTERVAL_SECONDS ?? 3);
+const messageIntervalSeconds = Number.isFinite(configuredMessageIntervalSeconds) && configuredMessageIntervalSeconds >= 0
+  ? configuredMessageIntervalSeconds
+  : 3;
+const messageIntervalMs = messageIntervalSeconds * 1_000;
+if (messageIntervalSeconds !== configuredMessageIntervalSeconds) {
+  console.warn("MATRIX_MESSAGE_INTERVAL_SECONDSは0以上の数値を指定してください。3秒を使用します。");
+}
 const switchDefinitions: Record<string, { defaultValue: boolean; description: string }> = {
   show_reasoning: { defaultValue: true, description: "reasoning本文を専用メッセージに表示" },
   show_tool_calls: { defaultValue: true, description: "MCPツール名・引数・結果やエラーを専用メッセージに表示" },
@@ -322,9 +330,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
   const debug = options.debug ?? false;
   const serviceStartedAt = Date.now();
   const configuredSystemPrompt = await loadSystemPrompt();
-  const systemPrompt = mediaDirectory && virtualMediaDirectory
-    ? `${configuredSystemPrompt}\n\nTo attach an image in this Matrix room, include the exact path ${virtualMediaDirectory}/filename.png anywhere in your response, replacing filename.png with the image filename. Supported extensions: png, jpg, jpeg, gif, webp, bmp, tif, tiff. Do not use a MEDIA: tag. The service removes the virtual path from the visible reply and attaches the matching image from MEDIA_DIR.`
-    : configuredSystemPrompt;
+  const systemPrompt = configuredSystemPrompt;
   let mcpTools: OpenAITool[] = [];
   try { mcpTools = await startMcpServers(); }
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); throw error; }
@@ -336,6 +342,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
   console.log(mediaDirectory ? `画像投稿ディレクトリ: ${mediaDirectory}` : "画像投稿: 無効 (MEDIA_DIR未設定)");
   console.log(virtualMediaDirectory ? `仮想画像ディレクトリ: ${virtualMediaDirectory}` : "仮想画像パス認識: 無効 (VIRTUAL_MEDIA_DIR未設定)");
   console.log(`オンデマンド起動待ち: ${openAISettings.startupWaitSeconds}秒`);
+  console.log(`Matrixメッセージ更新間隔: ${messageIntervalSeconds}秒`);
   console.log("応答条件: 参加中メンバー2人以下は他の人の投稿、3人以上はエージェントへのメンション");
   console.log("Matrixコマンド: /new, /status, /model [model-id], /switch [name on|off], /stop");
   console.log(debug ? "デバッグログ: 有効" : "デバッグログ: 無効（--debug で有効）");
@@ -660,66 +667,93 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
         ? updateProgress("考え中...", true)
         : Promise.resolve(true);
       progressClearers.set(room.roomId, clearProgressDetails);
-      let reasoningText = "";
-      let reasoningEventId: string | undefined;
-      let pendingReasoningBody: string | undefined;
-      let reasoningForce = false;
-      let reasoningLastUpdateAt = 0;
-      let reasoningWorker: Promise<void> | undefined;
-      const writeReasoning = async (body: string): Promise<void> => {
-        if (!reasoningEventId) {
-          const sent = await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body });
-          reasoningEventId = sent.event_id;
-        } else {
-          await client.sendMessage(room.roomId, {
-            msgtype: MsgType.Text,
-            body: `*${body}`,
-            "m.new_content": { msgtype: MsgType.Text, body },
-            "m.relates_to": { rel_type: RelationType.Replace, event_id: reasoningEventId },
-          });
+      let streamKind: StreamKind | undefined;
+      let streamEventId: string | undefined;
+      let streamBody = "";
+      let pendingStreamBody: string | undefined;
+      let streamPendingSince: number | undefined;
+      let streamWriteTimer: NodeJS.Timeout | undefined;
+      let streamWriteChain = Promise.resolve();
+      let streamLastWriteAt = 0;
+      const showStreamKind = (kind: StreamKind) => kind === "reasoning_content"
+        ? getSwitch(room.roomId, "show_reasoning")
+        : kind === "tool_call" ? getSwitch(room.roomId, "show_tool_calls") : true;
+      const persistStreamBody = async (body: string): Promise<void> => {
+        try {
+          if (!streamEventId) {
+            const sent = await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body });
+            streamEventId = sent.event_id;
+          } else {
+            await client.sendMessage(room.roomId, {
+              msgtype: MsgType.Text,
+              body: `*${body}`,
+              "m.new_content": { msgtype: MsgType.Text, body },
+              "m.relates_to": { rel_type: RelationType.Replace, event_id: streamEventId },
+            });
+          }
+        } catch (error) {
+          console.warn(`[${room.name || room.roomId}] ストリームメッセージを更新できません: ${describeError(error)}`);
         }
       };
-      const startReasoningWorker = (): Promise<void> => {
-        if (reasoningWorker) return reasoningWorker;
-        reasoningWorker = (async () => {
-          while (pendingReasoningBody !== undefined) {
-            const waitMs = 1_000 - (Date.now() - reasoningLastUpdateAt);
-            if (!reasoningForce && reasoningEventId && waitMs > 0) {
-              await new Promise((resolveWait) => setTimeout(resolveWait, waitMs));
-              continue;
-            }
-            const body = pendingReasoningBody;
-            pendingReasoningBody = undefined;
-            reasoningForce = false;
-            reasoningLastUpdateAt = Date.now();
-            try { await writeReasoning(body); }
-            catch (error) {
-              console.warn(`[${room.name || room.roomId}] reasoningメッセージを更新できません: ${describeError(error)}`);
-            }
-          }
-        })().finally(() => {
-          reasoningWorker = undefined;
-          if (pendingReasoningBody !== undefined) void startReasoningWorker();
-        });
-        return reasoningWorker;
+      const drainStreamBody = (): Promise<void> => {
+        if (pendingStreamBody === undefined) return streamWriteChain;
+        const body = pendingStreamBody;
+        pendingStreamBody = undefined;
+        streamPendingSince = undefined;
+        streamLastWriteAt = Date.now();
+        streamWriteChain = streamWriteChain.then(() => persistStreamBody(body));
+        return streamWriteChain;
       };
-      const updateReasoning = (body: string) => {
-        pendingReasoningBody = body;
-        void startReasoningWorker();
+      const updateStreamBody = async (body: string, force = false): Promise<void> => {
+        pendingStreamBody = body;
+        streamPendingSince ??= Date.now();
+        const deadline = Math.max(
+          streamPendingSince + messageIntervalMs,
+          streamEventId ? streamLastWriteAt + messageIntervalMs : 0,
+        );
+        const waitMs = deadline - Date.now();
+        if (force || waitMs <= 0) {
+          if (streamWriteTimer) clearTimeout(streamWriteTimer);
+          streamWriteTimer = undefined;
+          await drainStreamBody();
+          return;
+        }
+        if (!streamWriteTimer) {
+          streamWriteTimer = setTimeout(() => {
+            streamWriteTimer = undefined;
+            void drainStreamBody();
+          }, waitMs);
+        }
       };
-      const flushReasoning = async () => {
-        if (pendingReasoningBody === undefined && !reasoningWorker) return;
-        reasoningForce = true;
-        await startReasoningWorker();
-        if (pendingReasoningBody !== undefined) await flushReasoning();
+      const flushStreamBlock = async (): Promise<void> => {
+        if (streamWriteTimer) clearTimeout(streamWriteTimer);
+        streamWriteTimer = undefined;
+        await drainStreamBody();
+        await streamWriteChain;
+        streamEventId = undefined;
+        streamBody = "";
+        streamPendingSince = undefined;
+        streamLastWriteAt = 0;
       };
-      let streamedAnswer = "";
-      const writeToolEvent = async (body: string): Promise<void> => {
-        try {
-          const sent = await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body });
-          if (debug) console.log(`[${room.name || room.roomId}] tool event sent: ${sent.event_id}`);
-        } catch (error) {
-          console.warn(`[${room.name || room.roomId}] MCPツールメッセージを送信できません: ${describeError(error)}`);
+      const beginStreamBlock = async (kind: StreamKind): Promise<void> => {
+        if (streamKind === kind) return;
+        if (streamKind) await flushStreamBlock();
+        streamKind = kind;
+        streamBody = "";
+        if (kind === "reasoning_content" && !showStreamKind(kind)) {
+          streamBody = "考え中...";
+          await updateStreamBody(streamBody);
+        } else if (kind === "tool_call") {
+          streamBody = showStreamKind(kind) ? "MCPツール呼び出しを受信しました..." : "MCPツール実行中...";
+          await updateStreamBody(streamBody);
+        }
+      };
+      const appendStreamText = async (kind: StreamKind, text: string): Promise<void> => {
+        if (streamKind !== kind) await beginStreamBlock(kind);
+        streamBody += text;
+        if (showStreamKind(kind)) {
+          const visible = kind === "content" ? parseMediaReferences(streamBody).text : streamBody;
+          await updateStreamBody(kind === "reasoning_content" ? `考え中...\n${visible.slice(-3_000)}` : visible.slice(-4_000));
         }
       };
       try {
@@ -732,13 +766,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
         }
         taskStage = "LLM生成とMatrix返信";
         const answer = await streamOpenAI(history, async (text) => {
-          streamedAnswer += text;
-          if (progressEventId) {
-            const visible = parseMediaReferences(streamedAnswer).text;
-            if (visible && (!getSwitch(room.roomId, "show_reasoning") || !reasoningText)) {
-              void updateProgress(visible.slice(-4_000), false, false);
-            }
-          }
+          await appendStreamText("content", text);
         }, async (waitSeconds) => {
           const startupNotice = `LLMサーバーを起動しています。約${waitSeconds}秒後に自動で再試行します。`;
           console.log(`[${room.name || room.roomId}] ${startupNotice}`);
@@ -746,61 +774,35 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
             console.warn(`[${room.name || room.roomId}] 起動待ちメッセージを送信できません: ${error instanceof Error ? error.message : String(error)}`);
           });
         }, (usage) => { usageByRoom.set(room.roomId, usage); }, async (text) => {
-          if (!getSwitch(room.roomId, "show_reasoning")) {
-            if (!progressEventId) await updateProgress("考え中...", true);
-            return;
-          }
-          let remaining = text;
-          while (remaining.length > 0) {
-            const capacity = 3_000 - reasoningText.length;
-            reasoningText += remaining.slice(0, capacity);
-            remaining = remaining.slice(capacity);
-            updateReasoning(`考え中...\n${reasoningText}`);
-            if (reasoningText.length >= 3_000) {
-              await flushReasoning();
-              reasoningText = "";
-              reasoningEventId = undefined;
-            }
-          }
+          await appendStreamText("reasoning_content", text);
         }, mcpTools, callMcpTool, async (toolEvent) => {
-          if (toolEvent.phase === "start" || toolEvent.phase === "error") {
-            await flushReasoning();
-            reasoningText = "";
-            reasoningEventId = undefined;
-          }
-          if (!getSwitch(room.roomId, "show_tool_calls")) {
-            await updateProgress("考え中...", true);
-            return;
-          }
+          await beginStreamBlock("tool_call");
           if (toolEvent.phase === "error") {
             const detail = toolEvent.detail || "詳細不明";
             const notice = `MCPツール ${toolEvent.name} でエラーが発生しました:\n${detail.slice(0, 2_000)}`;
             console.error(`[${room.name || room.roomId}] ${notice}`);
-            await writeToolEvent(notice);
+            streamBody = getSwitch(room.roomId, "show_tool_calls") ? `${streamBody}\n${notice}` : "MCPツール処理でエラーが発生しました。";
+            await updateStreamBody(streamBody);
           } else if (toolEvent.phase === "start") {
             const args = JSON.stringify(toolEvent.args);
             const notice = `MCPツール実行中: ${toolEvent.name}\n引数: ${args.slice(0, 1_000)}`;
             console.log(`[${room.name || room.roomId}] ${notice}`);
-            await writeToolEvent(notice);
+            streamBody = getSwitch(room.roomId, "show_tool_calls") ? `${streamBody}\n${notice}` : "MCPツール実行中...";
+            await updateStreamBody(streamBody);
           } else {
             const notice = `MCPツール完了: ${toolEvent.name}`;
             console.log(`[${room.name || room.roomId}] ${notice}`);
-            await writeToolEvent(notice);
+            streamBody = getSwitch(room.roomId, "show_tool_calls") ? `${streamBody}\n${notice}` : "MCPツール処理が完了しました。";
+            await updateStreamBody(streamBody);
           }
-        }, abortController.signal, debug ? (message) => console.log(`[${room.name || room.roomId}] ${message}`) : undefined);
-        await flushReasoning();
+        }, abortController.signal, debug ? (message) => console.log(`[${room.name || room.roomId}] ${message}`) : undefined,
+        async (kind) => { await beginStreamBlock(kind); });
+        await flushStreamBlock();
         console.log(`[${room.name || room.roomId}] LLM raw response: ${JSON.stringify(answer)}`);
         const deliverable = parseMediaReferences(answer);
         if (!deliverable.text && !deliverable.filenames.length) throw new Error("LLMの応答に本文もMEDIA指示もありません。");
-        if (deliverable.text) {
-          if (progressEventId) {
-            const updated = await updateProgress(deliverable.text, true);
-            if (!updated) await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: deliverable.text });
-          } else {
-            await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: deliverable.text });
-          }
-        } else if (progressEventId) {
-          await updateProgress("画像を投稿しています...", true);
+        if (!deliverable.text && deliverable.filenames.length) {
+          await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: "画像を投稿しています..." });
         }
 
         const historyAttachments: string[] = [];
@@ -819,15 +821,16 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
             });
           }
         }
-        if (!deliverable.text && progressEventId) {
+        if (!deliverable.text && deliverable.filenames.length) {
           const summary = historyAttachments.every((item) => item.startsWith("画像を投稿しました:"))
             ? "画像を投稿しました。"
             : "画像の投稿が完了しました。詳細は上のエラーを確認してください。";
-          await updateProgress(summary, true);
+          await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: summary });
         }
         history.push({ role: "assistant", content: [deliverable.text, ...historyAttachments].filter(Boolean).join("\n") });
         console.log("  -> replied");
       } catch (error) {
+        await flushStreamBlock();
         const message = describeError(error);
         if (abortController.signal.aborted) {
           history.splice(historyStartLength);
@@ -845,6 +848,8 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
           }
         }
       } finally {
+        if (streamWriteTimer) clearTimeout(streamWriteTimer);
+        await streamWriteChain;
         if (activeRequests.get(room.roomId) === abortController) activeRequests.delete(room.roomId);
         if (progressClearers.get(room.roomId) === clearProgressDetails) progressClearers.delete(room.roomId);
         if (progressTimer) clearTimeout(progressTimer);

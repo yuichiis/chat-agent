@@ -6,6 +6,7 @@ import type { OpenAITool } from "./mcp.js";
 export type ChatMessage = { role: "system" | "user" | "assistant" | "tool"; content: string; tool_call_id?: string; tool_calls?: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> };
 export type ChatUsage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
 export type ToolCallEvent = { phase: "start" | "result" | "error"; name: string; args: unknown; detail?: string };
+export type StreamKind = "reasoning_content" | "content" | "tool_call";
 const baseUrl = (process.env.OPENAI_BASE_URL ?? "http://127.0.0.1:9931").replace(/\/+$/, "");
 const endpoint = `${baseUrl}/v1/chat/completions`;
 let model = process.env.OPENAI_MODEL ?? "local-model";
@@ -90,6 +91,7 @@ export async function streamOpenAI(
   onToolCall: (event: ToolCallEvent) => void | Promise<void> = () => undefined,
   signal?: AbortSignal,
   onDebug: (message: string) => void = () => undefined,
+  onStreamKind: (kind: StreamKind) => void | Promise<void> = () => undefined,
 ): Promise<string> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (apiKey) headers.authorization = `Bearer ${apiKey}`;
@@ -193,20 +195,28 @@ export async function streamOpenAI(
         choices?: Array<{ delta?: { content?: string; reasoning_content?: string; tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }> } }>;
         usage?: ChatUsage | null;
       };
-      console.log(data);
+      //console.log(data);
+      process.stderr.write(`.`);
       if (chunk.usage) onUsage(chunk.usage);
       const delta = chunk.choices?.[0]?.delta;
-      for (const call of delta?.tool_calls ?? []) {
-        const current = calls.get(call.index) ?? { id: "", name: "", arguments: "" };
-        if (call.id) current.id += call.id;
-        if (call.function?.name) current.name += call.function.name;
-        if (call.function?.arguments) current.arguments += call.function.arguments;
-        calls.set(call.index, current);
-      }
-      if (delta?.reasoning_content) await onReasoning(delta.reasoning_content);
-      if (delta?.content) {
-        answer += delta.content;
-        await onToken(delta.content);
+      for (const key of Object.keys(delta ?? {})) {
+        if (key === "reasoning_content" && delta?.reasoning_content) {
+          await onStreamKind("reasoning_content");
+          await onReasoning(delta.reasoning_content);
+        } else if (key === "content" && delta?.content) {
+          await onStreamKind("content");
+          answer += delta.content;
+          await onToken(delta.content);
+        } else if (key === "tool_calls" && delta?.tool_calls?.length) {
+          await onStreamKind("tool_call");
+          for (const call of delta.tool_calls) {
+            const current = calls.get(call.index) ?? { id: "", name: "", arguments: "" };
+            if (call.id) current.id += call.id;
+            if (call.function?.name) current.name += call.function.name;
+            if (call.function?.arguments) current.arguments += call.function.arguments;
+            calls.set(call.index, current);
+          }
+        }
       }
     }
     if (part.done) break;
