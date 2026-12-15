@@ -27,7 +27,7 @@ $env:MCP_MAX_TOOL_ROUNDS = "8"
 $env:MCP_REQUEST_TIMEOUT_SECONDS = "1830"
 $env:MATRIX_MESSAGE_INTERVAL_SECONDS = "3"
 $env:MEDIA_DIR = "C:\\chat-agent-media"
-$env:VIRTUAL_MEDIA_DIR = "/media"
+$env:MEDIA_TAG = "media_file_tag_"
 ```
 
 認証が必要な OpenAI 互換サーバーでは、API キーを設定します。
@@ -52,7 +52,7 @@ $env:SYSTEM_PROMPT_FILE = ".\system-prompt.txt"
 
 MCPツール1回のリクエストタイムアウトは`MCP_REQUEST_TIMEOUT_SECONDS`で設定します。既定値は60秒です。たとえばMCPサーバー側の処理上限が1800秒なら、応答を返す時間も含めて`1830`秒など、サーバー側より長い値を設定してください。この設定はMCPのツール呼び出しだけに適用され、OpenAI互換LLMの受信タイムアウトは変更しません。
 
-Matrixへ投稿する画像の実ファイル置き場は`MEDIA_DIR`、LLMに示す仮想パスは`VIRTUAL_MEDIA_DIR`で指定します。たとえば`VIRTUAL_MEDIA_DIR`を`/media`に設定すると、LLMの応答のどこにあっても`/media/chart.png`を画像参照として認識し、投稿本文から仮想パスを除去して`MEDIA_DIR/chart.png`をアップロードします。`VIRTUAL_MEDIA_DIR`を省略した場合は`MEDIA_DIR`のパスを仮想パスとして使います。ファイル名だけを含むパスを使い、実ファイル名は`MEDIA_DIR`直下に置いてください。対応形式はPNG、JPEG、GIF、WebP、BMP、TIFFです。暗号化ルームでは画像ファイルも暗号化してアップロードします。画像投稿には`MEDIA_DIR`が必要です。
+Matrixへ投稿する画像の実ファイル置き場は`MEDIA_DIR`で指定します。画像生成ツールは`MEDIA_TAG`（既定値`media_file_tag_`）をファイル名の先頭に付けて返し、ツール説明はそのファイル名を返信にそのまま含めるようLLMに案内します。サービス側でタグを取り除き、残ったファイル名を`MEDIA_DIR`内で探して投稿します。タグは空白やパス区切りを含まない文字列にしてください。対応形式はPNG、JPEG、GIF、WebP、BMP、TIFFです。暗号化ルームでは画像ファイルも暗号化してアップロードします。画像投稿には`MEDIA_DIR`が必要です。
 
 ## 3. エージェント用アカウントを用意する
 

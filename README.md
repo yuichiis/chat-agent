@@ -52,7 +52,7 @@ The OAuth client registration ID is cached under `data/matrix-client.json`. Acce
 | `MCP_REQUEST_TIMEOUT_SECONDS` | `60` | Timeout for each MCP tool request; this does not change the OpenAI-compatible LLM stream timeout |
 | `MATRIX_MESSAGE_INTERVAL_SECONDS` | `3` | Minimum interval for streaming message updates; updates within the interval are buffered, while stream-kind changes flush immediately |
 | `MEDIA_DIR` | unset | Physical directory containing images the Matrix service may attach |
-| `VIRTUAL_MEDIA_DIR` | `MEDIA_DIR` | Virtual path prefix; references like `<VIRTUAL_MEDIA_DIR>/chart.png` anywhere in an LLM response attach `MEDIA_DIR/chart.png` |
+| `MEDIA_TAG` | `media_file_tag_` | Prefix concatenated directly with an image filename in the LLM response; the tagged filename is resolved inside `MEDIA_DIR` |
 | `SYSTEM_PROMPT` | `You are a helpful assistant.` | LLM system message |
 | `SYSTEM_PROMPT_FILE` | unset | UTF-8 file containing the system prompt; used when `SYSTEM_PROMPT` is unset |
 | `MATRIX_HOMESERVER_URL` | `https://matrix.org` | Matrix homeserver URL |

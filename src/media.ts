@@ -7,7 +7,10 @@ import { encryptAttachment } from "matrix-encrypt-attachment";
 export const mediaDirectory = process.env.MEDIA_DIR?.trim()
   ? resolve(process.cwd(), process.env.MEDIA_DIR.trim())
   : undefined;
-export const virtualMediaDirectory = process.env.VIRTUAL_MEDIA_DIR?.trim().replace(/[\\/]+$/u, "") || mediaDirectory;
+export const mediaTag = process.env.MEDIA_TAG?.trim() || "media_file_tag_";
+if (/[\\/\s\x00-\x1f\x7f]/u.test(mediaTag)) {
+  throw new Error("MEDIA_TAGには空白やパス区切りを含まないタグを指定してください。");
+}
 
 const imageTypes: Record<string, string> = {
   ".png": "image/png",
@@ -21,14 +24,10 @@ const imageTypes: Record<string, string> = {
 };
 
 export function parseMediaReferences(text: string): { text: string; filenames: string[] } {
-  if (!virtualMediaDirectory) return { text, filenames: [] };
-  const escapedPrefix = virtualMediaDirectory
-    .replace(/\\/gu, "/")
-    .split("/")
-    .map((part) => part.replace(/[.*+?^$()|[\]\\]/gu, "\\$&"))
-    .join("[/\\\\]");
+  if (!mediaDirectory) return { text, filenames: [] };
+  const escapedTag = mediaTag.replace(/[.*+?^$()|[\]\\]/gu, "\\$&");
   const expression = new RegExp(
-    "(?<![\\p{L}\\p{N}_])[*_~`\"'(\\[<{]*" + escapedPrefix + "[/\\\\]([^/\\\\\\s\"'<>|:*?]+?\\.(?:png|jpe?g|gif|webp|bmp|tiff?))[*_~`\"')\\]}>]*(?=$|[^\\p{L}\\p{N}_])",
+    "[*_~`\"'(\\[<{]*" + escapedTag + "([^/\\\\\\s\"'<>|:*?]+?\\.(?:png|jpe?g|gif|webp|bmp|tiff?))[*_~`\"')\\]}>]*(?![A-Za-z0-9_])",
     "giu",
   );
   const filenames: string[] = [];

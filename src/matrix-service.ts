@@ -15,7 +15,7 @@ import { RelationType } from "../node_modules/matrix-js-sdk/lib/@types/event.js"
 import type { ChatMessage, ChatUsage, StreamKind } from "./openai.js";
 import { listOpenAIModels, loadSystemPrompt, openAISettings, setOpenAIModel, streamOpenAI } from "./openai.js";
 import { callMcpTool, startMcpServers, stopMcpServers, type OpenAITool } from "./mcp.js";
-import { mediaDirectory, virtualMediaDirectory, parseMediaReferences, sendMatrixImage } from "./media.js";
+import { mediaDirectory, mediaTag, parseMediaReferences, sendMatrixImage } from "./media.js";
 
 const homeserver = (process.env.MATRIX_HOMESERVER_URL ?? "https://matrix.org").replace(/\/+$/, "");
 const configuredMessageIntervalSeconds = Number(process.env.MATRIX_MESSAGE_INTERVAL_SECONDS ?? 3);
@@ -340,7 +340,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
   console.log(`Matrix サービスを開始します (${homeserver})`);
   console.log(`LLM: ${openAISettings.baseUrl} · ${openAISettings.model}`);
   console.log(mediaDirectory ? `画像投稿ディレクトリ: ${mediaDirectory}` : "画像投稿: 無効 (MEDIA_DIR未設定)");
-  console.log(virtualMediaDirectory ? `仮想画像ディレクトリ: ${virtualMediaDirectory}` : "仮想画像パス認識: 無効 (VIRTUAL_MEDIA_DIR未設定)");
+  console.log(mediaDirectory ? `画像投稿タグ: ${mediaTag}` : "画像タグ投稿: 無効 (MEDIA_DIR未設定)");
   console.log(`オンデマンド起動待ち: ${openAISettings.startupWaitSeconds}秒`);
   console.log(`Matrixメッセージ更新間隔: ${messageIntervalSeconds}秒`);
   console.log("応答条件: 参加中メンバー2人以下は他の人の投稿、3人以上はエージェントへのメンション");
