@@ -7,8 +7,9 @@ import { encryptAttachment } from "matrix-encrypt-attachment";
 export const mediaDirectory = process.env.MEDIA_DIR?.trim()
   ? resolve(process.cwd(), process.env.MEDIA_DIR.trim())
   : undefined;
-export const mediaTag = process.env.MEDIA_TAG?.trim() || "media_file_tag_";
-if (/[\\/\s\x00-\x1f\x7f]/u.test(mediaTag)) {
+export const mediaTag = process.env.MEDIA_TAG?.trim() || undefined;
+export const mediaField = process.env.MEDIA_FIELD?.trim() || undefined;
+if (mediaTag && /[\\/\s\x00-\x1f\x7f]/u.test(mediaTag)) {
   throw new Error("MEDIA_TAGには空白やパス区切りを含まないタグを指定してください。");
 }
 
@@ -23,22 +24,45 @@ const imageTypes: Record<string, string> = {
   ".tiff": "image/tiff",
 };
 
-export function parseMediaReferences(text: string): { text: string; filenames: string[] } {
-  if (!mediaDirectory) return { text, filenames: [] };
-  const escapedTag = mediaTag.replace(/[.*+?^$()|[\]\\]/gu, "\\$&");
-  const expression = new RegExp(
-    "[*_~`\"'(\\[<{]*" + escapedTag + "([^/\\\\\\s\"'<>|:*?]+?\\.(?:png|jpe?g|gif|webp|bmp|tiff?))[*_~`\"')\\]}>]*(?![A-Za-z0-9_])",
-    "giu",
-  );
-  const filenames: string[] = [];
-  const visible = text.replace(expression, (_match, filename: string) => {
-    filenames.push(filename);
-    return "";
-  });
-  return {
-    text: visible.replace(/[ \t]{2,}/gu, " ").replace(/\n[ \t]*\n(?:[ \t]*\n)+/gu, "\n\n").trim(),
-    filenames,
+export function extractMcpMediaFilenames(response: unknown): string[] {
+  if (!mediaField || !mediaTag || !mediaDirectory) return [];
+  const filenames = new Set<string>();
+  const visited = new Set<object>();
+
+  const addTaggedFilename = (value: unknown) => {
+    if (typeof value !== "string") return;
+    const taggedValue = value.trim();
+    if (!taggedValue.startsWith(mediaTag)) return;
+    const filename = basename(taggedValue.slice(mediaTag.length).replace(/\\/gu, "/")).normalize("NFC").trim();
+    if (filename && imageTypes[extname(filename).toLowerCase()]) filenames.add(filename);
   };
+
+  const visit = (value: unknown): void => {
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+        try { visit(JSON.parse(trimmed) as unknown); }
+        catch { /* ordinary text content is not a serialized MCP result */ }
+      }
+      return;
+    }
+    if (!value || typeof value !== "object" || visited.has(value)) return;
+    visited.add(value);
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key === mediaField) {
+        if (Array.isArray(child)) child.forEach(addTaggedFilename);
+        else addTaggedFilename(child);
+      }
+      visit(child);
+    }
+  };
+
+  visit(response);
+  return [...filenames];
 }
 
 async function readAllowedImage(requestedName: string): Promise<{ filename: string; mimeType: string; data: Buffer }> {

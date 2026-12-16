@@ -15,7 +15,7 @@ import { RelationType } from "../node_modules/matrix-js-sdk/lib/@types/event.js"
 import type { ChatMessage, ChatUsage, StreamKind } from "./openai.js";
 import { listOpenAIModels, loadSystemPrompt, openAISettings, setOpenAIModel, streamOpenAI } from "./openai.js";
 import { callMcpTool, startMcpServers, stopMcpServers, type OpenAITool } from "./mcp.js";
-import { mediaDirectory, mediaTag, parseMediaReferences, sendMatrixImage } from "./media.js";
+import { mediaDirectory, mediaField, mediaTag, extractMcpMediaFilenames, sendMatrixImage } from "./media.js";
 
 const homeserver = (process.env.MATRIX_HOMESERVER_URL ?? "https://matrix.org").replace(/\/+$/, "");
 const configuredMessageIntervalSeconds = Number(process.env.MATRIX_MESSAGE_INTERVAL_SECONDS ?? 3);
@@ -340,7 +340,10 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
   console.log(`Matrix サービスを開始します (${homeserver})`);
   console.log(`LLM: ${openAISettings.baseUrl} · ${openAISettings.model}`);
   console.log(mediaDirectory ? `画像投稿ディレクトリ: ${mediaDirectory}` : "画像投稿: 無効 (MEDIA_DIR未設定)");
-  console.log(mediaDirectory ? `画像投稿タグ: ${mediaTag}` : "画像タグ投稿: 無効 (MEDIA_DIR未設定)");
+  console.log(mediaDirectory && mediaTag ? `画像投稿タグ: ${mediaTag}` : "画像タグ投稿: 無効 (MEDIA_DIRまたはMEDIA_TAG未設定)");
+  console.log(mediaDirectory && mediaField && mediaTag
+    ? `MCPメディアフィールド: ${mediaField}`
+    : "MCPメディア自動投稿: 無効 (MEDIA_DIR、MEDIA_FIELD、MEDIA_TAGを設定してください)");
   console.log(`オンデマンド起動待ち: ${openAISettings.startupWaitSeconds}秒`);
   console.log(`Matrixメッセージ更新間隔: ${messageIntervalSeconds}秒`);
   console.log("応答条件: 参加中メンバー2人以下は他の人の投稿、3人以上はエージェントへのメンション");
@@ -752,8 +755,7 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
         if (streamKind !== kind) await beginStreamBlock(kind);
         streamBody += text;
         if (showStreamKind(kind)) {
-          const visible = kind === "content" ? parseMediaReferences(streamBody).text : streamBody;
-          await updateStreamBody(kind === "reasoning_content" ? `考え中...\n${visible.slice(-3_000)}` : visible.slice(-4_000));
+          await updateStreamBody(kind === "reasoning_content" ? `考え中...\n${streamBody.slice(-3_000)}` : streamBody.slice(-4_000));
         }
       };
       try {
@@ -765,6 +767,26 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
           console.warn(`[${room.name || room.roomId}] 入力中表示を開始できません: ${describeError(error)}`);
         }
         taskStage = "LLM生成とMatrix返信";
+        const historyAttachments: string[] = [];
+        const postedMediaNames = new Set<string>();
+        const postMcpMedia = async (result: unknown): Promise<void> => {
+          for (const filename of extractMcpMediaFilenames(result)) {
+            if (postedMediaNames.has(filename)) continue;
+            try {
+              const postedFilename = await sendMatrixImage(client, room.roomId, filename);
+              postedMediaNames.add(filename);
+              historyAttachments.push(`画像を投稿しました: ${postedFilename}`);
+              console.log(`[${room.name || room.roomId}] MCP応答から画像を投稿しました: ${postedFilename}`);
+            } catch (error) {
+              const failure = `MCP応答の画像を投稿できませんでした (${filename}): ${describeError(error)}`;
+              historyAttachments.push(failure);
+              console.error(`[${room.name || room.roomId}] ${failure}`);
+              await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: failure }).catch((sendError: unknown) => {
+                console.error(`[${room.name || room.roomId}] 画像投稿エラーを通知できません: ${describeError(sendError)}`);
+              });
+            }
+          }
+        };
         const answer = await streamOpenAI(history, async (text) => {
           await appendStreamText("content", text);
         }, async (waitSeconds) => {
@@ -775,7 +797,11 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
           });
         }, (usage) => { usageByRoom.set(room.roomId, usage); }, async (text) => {
           await appendStreamText("reasoning_content", text);
-        }, mcpTools, callMcpTool, async (toolEvent) => {
+        }, mcpTools, async (name, args, signal) => {
+          const result = await callMcpTool(name, args, signal);
+          await postMcpMedia(result);
+          return result;
+        }, async (toolEvent) => {
           await beginStreamBlock("tool_call");
           if (toolEvent.phase === "error") {
             const detail = toolEvent.detail || "詳細不明";
@@ -799,35 +825,8 @@ export async function runMatrixService(options: { debug?: boolean } = {}): Promi
         async (kind) => { await beginStreamBlock(kind); });
         await flushStreamBlock();
         console.log(`[${room.name || room.roomId}] LLM raw response: ${JSON.stringify(answer)}`);
-        const deliverable = parseMediaReferences(answer);
-        if (!deliverable.text && !deliverable.filenames.length) throw new Error("LLMの応答に本文もMEDIA指示もありません。");
-        if (!deliverable.text && deliverable.filenames.length) {
-          await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: "画像を投稿しています..." });
-        }
-
-        const historyAttachments: string[] = [];
-        for (const requestedName of deliverable.filenames) {
-          try {
-            const filename = await sendMatrixImage(client, room.roomId, requestedName);
-            historyAttachments.push(`画像を投稿しました: ${filename}`);
-            console.log(`[${room.name || room.roomId}] 画像を投稿しました: ${filename}`);
-          } catch (error) {
-            const reason = describeError(error);
-            const failure = `画像を投稿できませんでした (${requestedName}): ${reason}`;
-            historyAttachments.push(failure);
-            console.error(`[${room.name || room.roomId}] ${failure}`);
-            await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: failure }).catch((sendError: unknown) => {
-              console.error(`[${room.name || room.roomId}] 画像投稿エラーを通知できません: ${describeError(sendError)}`);
-            });
-          }
-        }
-        if (!deliverable.text && deliverable.filenames.length) {
-          const summary = historyAttachments.every((item) => item.startsWith("画像を投稿しました:"))
-            ? "画像を投稿しました。"
-            : "画像の投稿が完了しました。詳細は上のエラーを確認してください。";
-          await client.sendMessage(room.roomId, { msgtype: MsgType.Text, body: summary });
-        }
-        history.push({ role: "assistant", content: [deliverable.text, ...historyAttachments].filter(Boolean).join("\n") });
+        if (!answer.trim()) throw new Error("LLMの応答本文が空でした。");
+        history.push({ role: "assistant", content: [answer, ...historyAttachments].filter(Boolean).join("\n") });
         console.log("  -> replied");
       } catch (error) {
         await flushStreamBlock();
